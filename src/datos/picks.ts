@@ -2118,15 +2118,44 @@ export function pickDelDia(casaId = 'medio'): Pick | null {
   // Con el comodín: el pick del día puede salir de cualquier competición, y el
   // candado se lo quita luego la propia app por ser este.
   const todos = picksDeCompeticion(TODAS, casaId, 80, new Set(['*']));
+
+  /*
+   * Con margen, y no "a partir de ahora mismo".
+   *
+   * Este pick se marca en su fila cuando el bot cocina, y hasta la siguiente
+   * cocinada no se vuelve a tocar. Se pedía solo que el partido no hubiera
+   * empezado TODAVÍA: verdad en el momento de elegirlo, mentira en cuanto el
+   * partido arranca. A partir de ahí la app se queda sin pick gratis hasta la
+   * pasada siguiente.
+   *
+   * Comprobado el 11 de diciembre de 2026 a las 02:49: el único marcado como
+   * gratis era de un partido de las 20:00 del día anterior, ya jugado, y de
+   * los 5.980 picks por delante no había ni uno abierto. Quien entrara a esa
+   * hora —sin cuenta, desde un enlace compartido— no veía nada. Que es lo
+   * contrario de para lo que está: es el escaparate.
+   *
+   * Seis horas de margen cubren el hueco entre pasadas incluso cuando GitHub
+   * descarta alguna, que es lo que hace (ver los horarios en datos.yml).
+   */
+  const MARGEN = 6 * 3600 * 1000;
   const finDeHoy = new Date(hoy.getFullYear(), hoy.getMonth(), hoy.getDate(), 23, 59, 59).getTime();
   const deHoy = todos.filter((p) => {
     const cuando = Date.parse(p.cuando ?? '');
-    return Number.isFinite(cuando) && cuando >= Date.now() && cuando <= finDeHoy;
+    return Number.isFinite(cuando) && cuando >= Date.now() + MARGEN && cuando <= finDeHoy;
   });
 
-  // Si hoy no se juega nada —un lunes de parón—, se coge el mejor de lo que
-  // venga: mejor un pick de mañana que una pantalla vacía.
-  const candidatos = deHoy.length ? deHoy : todos;
+  /*
+   * Si hoy ya no queda nada con margen —un lunes de parón, o que sea de
+   * noche—, se coge el mejor de lo que venga: mejor un pick de mañana que una
+   * pantalla vacía. Pero con el mismo margen: el respaldo era `todos` a secas
+   * y ahí entraba un partido a punto de empezar, que es el mismo problema con
+   * otro nombre.
+   */
+  const conMargen = todos.filter((p) => {
+    const cuando = Date.parse(p.cuando ?? '');
+    return Number.isFinite(cuando) && cuando >= Date.now() + MARGEN;
+  });
+  const candidatos = deHoy.length ? deHoy : conMargen;
   const elegido =
     [...candidatos].sort(
       (a, b) =>
