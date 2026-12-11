@@ -23,6 +23,14 @@
 
 name: Datos
 
+# El nombre de cada pasada dice quién la lanzó y de qué tipo es. No es solo
+# para leerlo en la pestaña Actions: el trabajo `decidir` lo usa para saber si
+# en esta misma franja ya hay otra pasada automática (ver allí).
+run-name: >-
+  Datos ·
+  ${{ github.event_name == 'schedule' && 'GitHub' || (github.event.inputs.origen == 'supabase' && 'Supabase' || 'a mano') }} ·
+  ${{ (github.event.schedule == '37 1 * * *' || github.event.inputs.completa == 'true') && 'completa' || 'ligera' }}
+
 # Una pasada detrás de otra, nunca dos a la vez. Las dos suben los mismos
 # archivos a Supabase y reutilizan el mismo cache de descargas: si se solapan
 # (una lanzada a mano mientras corre la programada, o una programada que llega
@@ -69,15 +77,100 @@ on:
     # que quede siga bastando. Aun perdiendo la mitad no se pasa de seis horas
     # sin refrescar, que es el margen con el que se elige el pick gratis.
     - cron: '37 4,7,10,13,16,19,22 * * *'
-  # Y a mano, desde la pestaña Actions, para no esperar al siguiente turno.
+    #
+    # ── Y aun así, el despertador de verdad es Supabase ─────────────────────
+    #
+    # Ni en el minuto 37 bastó: el 10 y 11 de diciembre pasaron 24 horas sin una
+    # sola pasada. Así que Supabase, que sí tiene un reloj fiable (pg_cron),
+    # pide estas mismas pasadas a estas mismas horas con el botón de "Run
+    # workflow" (ver supabase/robot.sql). Lo de arriba se queda de respaldo, y
+    # si los dos llegan a la misma franja el trabajo `decidir` deja correr solo
+    # al primero.
+
+  # A mano desde la pestaña Actions, y como entra Supabase.
   workflow_dispatch:
     inputs:
       completa:
         description: 'Traer también el acta de cada partido (tarda horas)'
         type: boolean
         default: false
+      origen:
+        description: 'Quién la lanza. A mano no hace falta tocarlo: lo pone Supabase.'
+        type: choice
+        options: ['a mano', 'supabase']
+        default: 'a mano'
 
 jobs:
+  # ── Qué pasada toca, y si toca ──────────────────────────────────────────────
+  #
+  # Dos preguntas, contestadas en un solo sitio.
+  #
+  # ¿Completa o ligera? Antes se preguntaba en cada paso que lo necesitaba,
+  # comparando la cadena exacta del cron. Al mover el horario al minuto 37 se
+  # cambió en uno y no en el otro, y los escudos y caras dejaron de
+  # actualizarse sin un solo error. Ahora se decide aquí y los pasos leen la
+  # respuesta.
+  #
+  # ¿Hay ya otra pasada automática en esta franja? GitHub y Supabase lanzan a
+  # las mismas horas, para que si uno falla esté el otro. Cuando llegan los dos,
+  # corre el primero y el segundo se retira: dos completas seguidas son horas de
+  # trabajo repetido y el doble de llamadas a las APIs. Las lanzadas a mano no
+  # se retiran nunca ni retiran a nadie.
+  decidir:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions:
+      actions: read
+    outputs:
+      completa: ${{ steps.tipo.outputs.completa }}
+      saltar: ${{ steps.franja.outputs.saltar }}
+    steps:
+      - name: Completa o ligera
+        id: tipo
+        env:
+          # OJO: la pasada completa de GitHub se reconoce por la CADENA EXACTA
+          # del cron de arriba. Si se cambia ese horario, hay que cambiarlo aquí.
+          CRON: ${{ github.event.schedule }}
+          COMPLETA_PEDIDA: ${{ github.event.inputs.completa }}
+        run: |
+          if [ "$CRON" = '37 1 * * *' ] || [ "$COMPLETA_PEDIDA" = 'true' ]; then
+            echo "completa=true" >> "$GITHUB_OUTPUT"
+            echo "Pasada COMPLETA"
+          else
+            echo "completa=false" >> "$GITHUB_OUTPUT"
+            echo "Pasada LIGERA"
+          fi
+
+      - name: Una sola pasada automática por franja
+        id: franja
+        env:
+          GH_TOKEN: ${{ github.token }}
+          AUTOMATICA: ${{ github.event_name == 'schedule' || github.event.inputs.origen == 'supabase' }}
+        run: |
+          set -euo pipefail
+          if [ "$AUTOMATICA" != "true" ]; then
+            echo "Lanzada a mano: corre siempre."
+            echo "saltar=false" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          # La ventana se mide desde que se CREÓ esta pasada, no desde ahora:
+          # si esperó en cola a que acabara la anterior (ver `concurrency`), al
+          # empezar ya habrá pasado más de una hora y la otra no se vería.
+          creada=$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID" --jq .created_at)
+          desde=$(date -u -d "$creada - 50 minutes" +%Y-%m-%dT%H:%M:%SZ)
+          # Las automáticas anteriores a esta, creadas en los 50 minutos previos.
+          # Las franjas van cada tres horas: no se cruzan con la anterior.
+          antes=$(gh api -X GET "repos/$GITHUB_REPOSITORY/actions/workflows/datos.yml/runs" \
+            -f created=">=$desde" -f per_page=30 \
+            --jq "[.workflow_runs[] | select(.id < $GITHUB_RUN_ID) | select(.created_at <= \"$creada\") | select(.display_title | test(\"· (GitHub|Supabase) ·\"))] | length")
+          if [ "$antes" -gt 0 ]; then
+            echo "Ya hay otra pasada automática en esta franja: esta se retira."
+            echo "saltar=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "Es la primera de la franja: corre."
+            echo "saltar=false" >> "$GITHUB_OUTPUT"
+          fi
+
   # ── Aquí se publica, y punto ────────────────────────────────────────────────
   #
   # Hasta el 5 de octubre de 2026 el titular era el PC de casa (refrescar.cmd) y
@@ -120,6 +213,8 @@ jobs:
     # Así que la versión va escrita. Cuando se quiera subir a Ubuntu 26 se
     # cambia a mano, se mira el parte final de esa pasada y se decide con el
     # dato delante, en vez de enterarse por los usuarios.
+    needs: decidir
+    if: needs.decidir.outputs.saltar != 'true'
     runs-on: ubuntu-24.04
     # Pedir el acta de cada partido de 36 competiciones lleva su rato.
     timeout-minutes: 240
@@ -218,12 +313,9 @@ jobs:
       - name: Importar resultados y estadísticas
         env:
           APIFOOTBALL_KEY: ${{ secrets.APIFOOTBALL_KEY }}
-          # De madrugada, la pasada completa. En las demás, la ligera.
-          # OJO: se reconoce por la CADENA EXACTA del cron, así que si se cambia
-          # el horario de arriba hay que cambiarlo aquí igual. Si no, ninguna
-          # pasada sería completa y el detalle de jugadores dejaría de
-          # actualizarse sin un solo error en el registro.
-          COMPLETA: ${{ github.event.schedule == '37 1 * * *' || inputs.completa }}
+          # De madrugada, la pasada completa. En las demás, la ligera. Lo
+          # decide el trabajo `decidir`, en un solo sitio.
+          COMPLETA: ${{ needs.decidir.outputs.completa }}
         run: |
           set -euo pipefail
           # Por si una ejecución anterior se cortó y dejó el cerrojo dentro del
@@ -259,7 +351,7 @@ jobs:
         # caras, y los equipos nuevos se habrían quedado con la bandera sin que
         # fallara nada en el registro. Si se cambia el cron de arriba, se
         # cambia aquí.
-        if: ${{ github.event.schedule == '37 1 * * *' || inputs.completa }}
+        if: needs.decidir.outputs.completa == 'true'
         # Si falla, no se aborta: unas imágenes que falten no valen perder los
         # resultados del día, que es lo que de verdad importa.
         continue-on-error: true
