@@ -37,7 +37,7 @@ import { gunzipSync } from 'node:zlib';
 import { SOLO_RELLENO } from '../src/datos/competiciones';
 import { aplicaDatos, competicionesImportadas } from '../src/datos/importado';
 import { temporada } from '../src/datos/motor';
-import { partidosAbiertos, pickDelDia, picksDePartido } from '../src/datos/picks';
+import { DIAS_GRATIS, partidosAbiertos, picksGratis, picksDePartido } from '../src/datos/picks';
 import type { Pick } from '../src/datos/tipos';
 
 const args = process.argv.slice(2);
@@ -228,24 +228,30 @@ async function main(): Promise<void> {
   }
 
   /*
-   * El gratis del día, marcado en su fila. Se calcula igual que en la app
-   * —mismo criterio, mismos datos— para que sea el mismo pick para todo el
-   * mundo, con cuenta o sin ella.
+   * Los gratis, marcados en su fila. Se calculan igual que en la app —mismo
+   * criterio, mismos datos— para que sean los mismos para todo el mundo, con
+   * cuenta o sin ella.
+   *
+   * Uno por día de los próximos tres, no uno solo de hoy: esta marca no se
+   * vuelve a tocar hasta la cocinada siguiente, y el 11 de diciembre de 2026
+   * GitHub se pasó catorce horas sin cocinar. Con un único gratis, en cuanto
+   * ese partido arranca el escaparate se queda vacío hasta que vuelva el bot,
+   * sin saber cuándo. El porqué entero está en picksGratis(), en picks.ts.
    */
-  const gratis = pickDelDia(CASA);
-  if (gratis) {
-    const fila = filas.find((f) => f.id === gratis.id);
+  const gratis = picksGratis(CASA);
+  for (const suelto of gratis) {
+    const fila = filas.find((f) => f.id === suelto.id);
     if (fila) fila.gratis = true;
     else {
       filas.push({
-        id: gratis.id,
-        competicion: gratis.competicionId,
-        partido_id: gratis.partidoId,
-        cuando: gratis.cuando ?? new Date().toISOString(),
-        pro: !!gratis.pro,
+        id: suelto.id,
+        competicion: suelto.competicionId,
+        partido_id: suelto.partidoId,
+        cuando: suelto.cuando ?? new Date().toISOString(),
+        pro: !!suelto.pro,
         gratis: true,
-        datos: gratis,
-        escaparate: vacia(gratis),
+        datos: suelto,
+        escaparate: vacia(suelto),
       });
     }
   }
@@ -268,7 +274,19 @@ async function main(): Promise<void> {
     `  Con candado: ${conCandado} de ${filas.length}` +
       (conCandado === 0 && filas.length > 0 ? '  ⚠ NINGUNO: la tabla quedaría abierta' : ''),
   );
-  console.log(`  El gratis de hoy: ${gratis ? `${gratis.titulo} — ${gratis.mercado}` : '(ninguno)'}`);
+  /*
+   * Los gratis, dichos con su hora. Si sale "(ninguno)" o solo uno, el
+   * escaparate se va a quedar vacío en cuanto ese partido empiece, y conviene
+   * verlo en el registro de la pasada y no en la app tres horas después.
+   */
+  console.log(
+    `  Gratis (${gratis.length} de ${DIAS_GRATIS} días): ` +
+      (gratis.length
+        ? gratis
+            .map((g) => `${(g.cuando ?? '').slice(5, 16).replace('T', ' ')} ${g.titulo} — ${g.mercado}`)
+            .join(' · ')
+        : '(ninguno) ⚠ la app se queda sin escaparate'),
+  );
 
   if (SIMULAR) {
     const top = [...porCompeticion.entries()].sort((a, b) => b[1] - a[1]).slice(0, 8);

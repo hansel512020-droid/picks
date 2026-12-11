@@ -252,7 +252,14 @@ jobs:
       - name: Resolver escudos y caras de jugador
         id: logos
         # Solo en la pasada completa: las imágenes no cambian cada cuatro horas.
-        if: ${{ github.event.schedule == '0 1 * * *' || inputs.completa }}
+        #
+        # OJO, igual que arriba: se reconoce por la CADENA EXACTA del cron. Al
+        # mover el horario al minuto 37 esta línea se quedó en '0 1 * * *' y
+        # dejó de cumplirse nunca: ninguna pasada volvía a buscar escudos ni
+        # caras, y los equipos nuevos se habrían quedado con la bandera sin que
+        # fallara nada en el registro. Si se cambia el cron de arriba, se
+        # cambia aquí.
+        if: ${{ github.event.schedule == '37 1 * * *' || inputs.completa }}
         # Si falla, no se aborta: unas imágenes que falten no valen perder los
         # resultados del día, que es lo que de verdad importa.
         continue-on-error: true

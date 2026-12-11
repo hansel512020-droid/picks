@@ -242,8 +242,27 @@ function aplica(filas: FilaServidor[]) {
    *
    * Nunca de una competición escondida: el gratis es lo primero que ve quien
    * llega, y un partido del Mundial ahí contradice todo lo demás.
+   *
+   * Y nunca uno ya empezado. El bot deja abiertos tres, uno por día (ver
+   * picksGratis en picks.ts), y las filas llegan ordenadas por hora, así que
+   * el primero de la lista es el más antiguo: pasada su hora, enseñarlo sería
+   * poner en el escaparate un partido que ya va por el minuto 60. Se coge el
+   * primero que todavía no ha rodado, que es para lo que están los otros dos.
    */
-  const i = filas.findIndex((f, k) => f.gratis && !SOLO_RELLENO.has(picks[k].competicionId));
+  const ahora = Date.now();
+  const sirve = (f: FilaServidor, k: number) =>
+    f.gratis && !SOLO_RELLENO.has(picks[k].competicionId);
+  let i = filas.findIndex((f, k) => sirve(f, k) && Date.parse(f.cuando) > ahora);
+  // Si los tres ya empezaron —el bot lleva días callado—, mejor el último que
+  // nada: al menos se ve qué es esto.
+  if (i < 0) {
+    for (let k = filas.length - 1; k >= 0; k--) {
+      if (sirve(filas[k], k)) {
+        i = k;
+        break;
+      }
+    }
+  }
   GRATIS = i >= 0 ? picks[i] : null;
 }
 
