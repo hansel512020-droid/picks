@@ -25,7 +25,6 @@ import { equiposImportados, partidosDelEquipoEnTodas } from '@/datos/importado';
 import { temporada } from '@/datos/motor';
 import {
   coma,
-  esPickDelDia,
   METRICAS_EQUIPO,
   METRICAS_JUGADOR,
   picksDePartido,

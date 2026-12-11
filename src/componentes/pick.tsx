@@ -5,7 +5,6 @@ import { useEffect, useState } from 'react';
 import { Platform, StyleSheet, Text, View } from 'react-native';
 import Svg, { Circle } from 'react-native-svg';
 import { competicion } from '@/datos/competiciones';
-import { esPickDelDia } from '@/datos/picks';
 import type { Pick, SujetoPick } from '@/datos/tipos';
 import { useComunidad } from '@/estado/comunidad';
 import { useDerechos } from '@/estado/derechos';

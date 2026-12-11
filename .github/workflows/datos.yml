@@ -43,13 +43,32 @@ on:
     #
     # Por eso va de madrugada, con la jornada anterior cerrada y muchas horas
     # por delante antes de que ruede el primer balón.
-    - cron: '0 1 * * *'
     #
-    # Y entre medias, pasadas ligeras cada cuatro horas: sin actas, solo
-    # resultados, calendario y cuotas. Terminan en minutos y mantienen al día
-    # lo que cambia durante la jornada —horarios, aplazamientos, marcadores—
-    # sin volver a pedir lo que ya se bajó de madrugada.
-    - cron: '0 5,9,13,17,21 * * *'
+    # ── Y en el minuto 37, no en punto ───────────────────────────────────
+    #
+    # Medido el 10 de diciembre de 2026: de las seis pasadas diarias entraban
+    # DOS o TRES, diez días seguidos, y a horas que no eran estas (08:14,
+    # 11:00, 15:07…). Los datos se quedaban hasta doce horas sin refrescar en
+    # vez de cuatro, y de rebote la app se quedaba sin pick gratis.
+    #
+    # No era un fallo nuestro: lo dice la documentación de GitHub. Los
+    # horarios "pueden retrasarse en periodos de mucha carga", las horas de más
+    # carga "son el principio de cada hora" y, si la carga es alta, "parte de
+    # los trabajos en cola pueden descartarse". Y recomienda exactamente esto:
+    # "programa tu flujo a otro minuto de la hora".
+    #
+    # Las seis estaban clavadas en punto, la peor hora posible.
+    - cron: '37 1 * * *'
+    #
+    # Y entre medias, pasadas ligeras: sin actas, solo resultados, calendario y
+    # cuotas. Terminan en minutos y mantienen al día lo que cambia durante la
+    # jornada —horarios, aplazamientos, marcadores— sin volver a pedir lo que ya
+    # se bajó de madrugada.
+    #
+    # Siete y no cinco, por lo mismo: si GitHub va a descartar una parte, que lo
+    # que quede siga bastando. Aun perdiendo la mitad no se pasa de seis horas
+    # sin refrescar, que es el margen con el que se elige el pick gratis.
+    - cron: '37 4,7,10,13,16,19,22 * * *'
   # Y a mano, desde la pestaña Actions, para no esperar al siguiente turno.
   workflow_dispatch:
     inputs:
@@ -200,7 +219,11 @@ jobs:
         env:
           APIFOOTBALL_KEY: ${{ secrets.APIFOOTBALL_KEY }}
           # De madrugada, la pasada completa. En las demás, la ligera.
-          COMPLETA: ${{ github.event.schedule == '0 1 * * *' || inputs.completa }}
+          # OJO: se reconoce por la CADENA EXACTA del cron, así que si se cambia
+          # el horario de arriba hay que cambiarlo aquí igual. Si no, ninguna
+          # pasada sería completa y el detalle de jugadores dejaría de
+          # actualizarse sin un solo error en el registro.
+          COMPLETA: ${{ github.event.schedule == '37 1 * * *' || inputs.completa }}
         run: |
           set -euo pipefail
           # Por si una ejecución anterior se cortó y dejó el cerrojo dentro del
@@ -229,7 +252,14 @@ jobs:
       - name: Resolver escudos y caras de jugador
         id: logos
         # Solo en la pasada completa: las imágenes no cambian cada cuatro horas.
-        if: ${{ github.event.schedule == '0 1 * * *' || inputs.completa }}
+        #
+        # OJO, igual que arriba: se reconoce por la CADENA EXACTA del cron. Al
+        # mover el horario al minuto 37 esta línea se quedó en '0 1 * * *' y
+        # dejó de cumplirse nunca: ninguna pasada volvía a buscar escudos ni
+        # caras, y los equipos nuevos se habrían quedado con la bandera sin que
+        # fallara nada en el registro. Si se cambia el cron de arriba, se
+        # cambia aquí.
+        if: ${{ github.event.schedule == '37 1 * * *' || inputs.completa }}
         # Si falla, no se aborta: unas imágenes que falten no valen perder los
         # resultados del día, que es lo que de verdad importa.
         continue-on-error: true

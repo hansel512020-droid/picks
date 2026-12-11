@@ -1,5 +1,5 @@
 import { Aleatorio } from '@/utiles/aleatorio';
-import { competicion, TODAS } from './competiciones';
+import { competicion, SOLO_RELLENO, TODAS } from './competiciones';
 import { cuandoCambienLosDatos, equiposImportados, partidosDelEquipoEnTodas } from './importado';
 import {
   normalSobre,
@@ -2095,54 +2095,135 @@ export function desglose1x2(competicionId: string, partidoId: string, casaId: st
 }
 
 /**
- * El pick gratis del día: uno solo, abierto para todo el mundo.
+ * Los picks gratis: uno por día, abiertos para todo el mundo.
  *
- * Es el escaparate. Se enseña sin cuenta y sin pagar, se comparte por WhatsApp
- * y al día siguiente se ve si entró; lo demás está bajo llave. Por eso tiene
- * que ser EL MISMO para todos: si cada visita viera un pick distinto, el enlace
- * que alguien manda no llevaría a lo que él vio.
+ * Es el escaparate. Se enseñan sin cuenta y sin pagar, se comparten por
+ * WhatsApp y al día siguiente se ve si entraron; lo demás está bajo llave. Por
+ * eso tienen que ser LOS MISMOS para todos: si cada visita viera un pick
+ * distinto, el enlace que alguien manda no llevaría a lo que él vio.
  *
- * Se elige sin azar: de los partidos de hoy, el pick recomendado con más
- * ventaja, y a igualdad de ventaja el de identificador menor. Mismo día, mismos
- * datos, mismo pick.
+ * Se eligen sin azar: de cada día, el pick recomendado con más ventaja, y a
+ * igualdad de ventaja el de identificador menor. Mismos datos, mismos picks.
+ *
+ * ── Por qué varios días y no solo hoy ──────────────────────────────────────
+ *
+ * Esto se marca en la fila cuando el bot cocina, y hasta la cocinada siguiente
+ * nadie lo vuelve a tocar. Un solo pick de hoy es verdad en el momento de
+ * elegirlo y mentira en cuanto ese partido arranca: desde ahí la app se queda
+ * sin escaparate hasta la pasada siguiente.
+ *
+ * Comprobado el 11 de diciembre de 2026 a las 02:49: el único marcado como
+ * gratis era de un partido de las 20:00 del día anterior, ya jugado, y de los
+ * 5.980 picks por delante no había ni uno abierto. Quien entrara a esa hora
+ * —sin cuenta, desde un enlace compartido— no veía nada. Que es lo contrario
+ * de para lo que está.
+ *
+ * Y el hueco entre pasadas no son cuatro horas: ese mismo día, GitHub dejó
+ * CATORCE sin ejecutar ninguna (la anterior fue a las 15:07 del día 10 y la
+ * siguiente no llegó; ver los horarios y el porqué en datos.yml). Con un
+ * margen de horas no basta, porque el problema no es de horas: es que no se
+ * sabe cuándo vuelve a cocinar.
+ *
+ * Así que se dejan abiertos los próximos tres días, uno por día. Aunque el bot
+ * se calle tres días seguidos, quien llegue encuentra un pick gratis de un
+ * partido que no ha empezado. Son tres regalados en vez de uno, de casi seis
+ * mil: el escaparate vacío cuesta más que eso.
  */
-const PICK_DEL_DIA = new Map<string, Pick | null>();
-cuandoCambienLosDatos(() => PICK_DEL_DIA.clear());
+export const DIAS_GRATIS = 3;
 
-export function pickDelDia(casaId = 'medio'): Pick | null {
-  const hoy = new Date();
-  const clave = `${hoy.toDateString()}|${casaId}`;
-  const guardado = PICK_DEL_DIA.get(clave);
+/*
+ * Margen, y no "a partir de ahora mismo": un pick de un partido que empieza en
+ * diez minutos no le sirve a nadie, ni para apostarlo ni para compartirlo.
+ */
+const MARGEN_GRATIS = 6 * 3600 * 1000;
+
+const PICKS_GRATIS = new Map<string, Pick[]>();
+cuandoCambienLosDatos(() => PICKS_GRATIS.clear());
+
+export function picksGratis(casaId = 'medio'): Pick[] {
+  const clave = `${new Date().toDateString()}|${casaId}`;
+  const guardado = PICKS_GRATIS.get(clave);
   if (guardado !== undefined) return guardado;
 
-  // Con el comodín: el pick del día puede salir de cualquier competición, y el
-  // candado se lo quita luego la propia app por ser este.
-  const todos = picksDeCompeticion(TODAS, casaId, 80, new Set(['*']));
-  const finDeHoy = new Date(hoy.getFullYear(), hoy.getMonth(), hoy.getDate(), 23, 59, 59).getTime();
-  const deHoy = todos.filter((p) => {
+  /*
+   * Con el comodín: el gratis puede salir de cualquier competición, y el
+   * candado se lo quita luego la propia app por ser este.
+   *
+   * Y SIN tope de lista, que es lo que no funcionaba en el primer intento.
+   * `picksDeCompeticion` ordena por cercanía antes que por calidad —un 90% de
+   * dentro de un mes no le sirve a nadie hoy—, así que con el tope de 80 los
+   * ochenta salían todos de HOY: al agrupar por día no había más que un día y
+   * se marcaba un gratis en vez de tres. Comprobado con los datos reales el 11
+   * de diciembre de 2026: "Gratis (1 de 3 días)".
+   *
+   * Sin tope se analiza la ventana entera, que es justo lo que esta misma
+   * pasada hace a continuación para cocinar los 5.500 picks: cuatro segundos.
+   * Esto solo lo llama el cocinero, nunca la app —la app recibe la marca ya
+   * puesta en la fila, ver picksServidor.ts—, así que aquí no hay teléfono que
+   * congelar.
+   */
+  const todos = picksDeCompeticion(TODAS, casaId, Number.MAX_SAFE_INTEGER, new Set(['*']));
+
+  // Agrupados por día natural. La clave va con ceros delante para que ordene
+  // como fecha y no como texto ("2026-12-9" iría después de "2026-12-10").
+  const porDia = new Map<string, Pick[]>();
+  const desde = Date.now() + MARGEN_GRATIS;
+  for (const p of todos) {
+    /*
+     * Nunca de una competición escondida. El gratis es lo primero que ve quien
+     * llega y esas ligas no se venden ni se enseñan, así que la app las salta
+     * (picksServidor.ts): si el cocinero gasta en una el gratis de un día, ese
+     * día se queda sin escaparate igual.
+     */
+    if (SOLO_RELLENO.has(p.competicionId)) continue;
     const cuando = Date.parse(p.cuando ?? '');
-    return Number.isFinite(cuando) && cuando >= Date.now() && cuando <= finDeHoy;
-  });
+    if (!Number.isFinite(cuando) || cuando < desde) continue;
+    const d = new Date(cuando);
+    const dia =
+      `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-` +
+      String(d.getDate()).padStart(2, '0');
+    const suyos = porDia.get(dia);
+    if (suyos) suyos.push(p);
+    else porDia.set(dia, [p]);
+  }
 
-  // Si hoy no se juega nada —un lunes de parón—, se coge el mejor de lo que
-  // venga: mejor un pick de mañana que una pantalla vacía.
-  const candidatos = deHoy.length ? deHoy : todos;
-  const elegido =
-    [...candidatos].sort(
-      (a, b) =>
-        Number(b.recomendado) - Number(a.recomendado) ||
-        b.ventaja - a.ventaja ||
-        a.id.localeCompare(b.id),
-    )[0] ?? null;
+  const elegidos = [...porDia.entries()]
+    .sort((a, b) => a[0].localeCompare(b[0]))
+    .slice(0, DIAS_GRATIS)
+    .map(
+      ([, delDia]) =>
+        [...delDia].sort(
+          (a, b) =>
+            Number(b.recomendado) - Number(a.recomendado) ||
+            b.ventaja - a.ventaja ||
+            a.id.localeCompare(b.id),
+        )[0],
+    )
+    .filter((p): p is Pick => !!p);
 
-  PICK_DEL_DIA.set(clave, elegido);
-  return elegido;
+  PICKS_GRATIS.set(clave, elegidos);
+  return elegidos;
 }
 
-/** Si este pick es el gratis de hoy, y por tanto se ve sin cuenta ni plan. */
-export function esPickDelDia(pickId: string, casaId = 'medio'): boolean {
-  return pickDelDia(casaId)?.id === pickId;
+/**
+ * El primero de los gratis: el del partido más próximo que aún no ha empezado.
+ * Es el que se enseña como "el pick gratis de hoy".
+ */
+export function pickDelDia(casaId = 'medio'): Pick | null {
+  return picksGratis(casaId)[0] ?? null;
 }
+
+/*
+ * Aquí había un `esPickDelDia(pickId)` que respondía "¿es este el gratis?".
+ * Ya no hace falta y es mejor que no exista: desde que los picks los cocina el
+ * bot, quien decide el candado es el servidor —la fila llega con `desbloqueado`
+ * puesto, ver picksServidor.ts— y la app no tiene por qué recalcularlo.
+ *
+ * Seguía importado en dos pantallas sin que nadie lo llamara. Y era una
+ * invitación peligrosa: por dentro cocina los picks de la ventana entera, así
+ * que llamarlo una vez por tarjeta en una lista habría dejado el teléfono
+ * clavado. Si algún día hace falta, se mira `pro` de la fila.
+ */
 
 /**
  * Los candidatos que se le ofrecen a la pantalla de comunidad.
